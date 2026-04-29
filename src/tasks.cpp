@@ -140,12 +140,16 @@ bool create_tasks() {
     TaskHandle_t headingTaskHandle = nullptr;
     taskCreated = xTaskCreate(
         headingTask,
-        "heading_task",
+        "headingTask",
         10000,
         NULL,
         HEADING_TASK_PRIORITY,
         &headingTaskHandle
     );
+    if (taskCreated != pdPASS || headingTaskHandle == nullptr) {
+        error("Failed to create HEADING_GPS task");
+        return false;
+    }
 #endif
 
     return true;

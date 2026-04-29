@@ -114,19 +114,20 @@ void process_udp_message(const uint8_t *data, size_t len, const ip_address &sour
 }
 
 const size_t buffer_size = 256; // Set the buffer size for NMEA messages
-uint8_t buffer[buffer_size];
-int buffer_pos = 0; // Initialize buffer position
+static uint8_t buffer[buffer_size];
+static int buffer_pos = 0; // Initialize buffer position
 
 void handler() {
     // Check if there's data coming from the serial port
     if (gpsConnected && udp_send_func != nullptr) {
-        while (GPSSerial.available() && buffer_pos < buffer_size - 1) {
-            char c               = GPSSerial.read();
+        while (GPSSerial.available() && buffer_pos < static_cast<int>(buffer_size)) {
+            char c = GPSSerial.read();
             buffer[buffer_pos++] = c;
         }
+
         if (buffer_pos > 0) {
             udp_send_func(buffer, buffer_pos);
-            buffer_pos = 0; // Reset buffer after sending
+            buffer_pos = 0;
         }
     }
 }

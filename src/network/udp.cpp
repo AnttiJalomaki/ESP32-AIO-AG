@@ -3,7 +3,6 @@
 #include "../gps/gps_module.h"
 
 #include <AsyncUDP.h>
-#include <WiFi.h>
 
 #include "config/defines.h"
 #include "gps/gps_heading.h"
@@ -12,13 +11,18 @@
 
 AsyncUDP autosteer_udp;
 AsyncUDP gps_udp;
+static volatile uint32_t autosteerRxPackets = 0;
+static volatile uint32_t autosteerTxPackets = 0;
+static volatile uint32_t gpsCorrectionRxPackets = 0;
+static volatile uint32_t gpsTxPackets = 0;
+static volatile uint32_t txFailures = 0;
 
 // Function to convert IPAddress to ip_address
 ip_address ipAddressToIpAddress(const IPAddress& addr);
 
 // Get the device's IP address
 ip_address getIP() {
-    IPAddress localIP = WiFi.localIP();
+    IPAddress localIP = ETH.localIP();
     return ipAddressToIpAddress(localIP);
 }
 
@@ -35,25 +39,34 @@ ip_address ipAddressToIpAddress(const IPAddress& addr) {
 // Send UDP packet to a broadcast address
 bool broadcastUDPPacket(AsyncUDP& udp, uint16_t remotePort, const uint8_t* data, size_t len) {
     if (!udp.connected()) {
+        txFailures++;
         return false;
     }
     
-    // Create an AsyncUDPMessage and copy the data into it
-    AsyncUDPMessage message;
-    message.write(data, len);
-
     // Send the message to the broadcast address
-    return udp.writeTo(data, len, ETH.broadcastIP(), remotePort) > 0;
+    bool ok = udp.writeTo(data, len, ETH.broadcastIP(), remotePort) > 0;
+    if (!ok) {
+        txFailures++;
+    }
+    return ok;
 }
 
 // UDP packet sending function for autosteer
 static bool sendUDPPacketFromAutosteer(const uint8_t* data, size_t len) {
-    return broadcastUDPPacket(autosteer_udp, AgOpenGPS_UDP_PORT, data, len);
+    bool ok = broadcastUDPPacket(autosteer_udp, AgOpenGPS_UDP_PORT, data, len);
+    if (ok) {
+        autosteerTxPackets++;
+    }
+    return ok;
 }
 
 // UDP packet sending function for GPS
 static bool sendUDPPacketFromGPS(const uint8_t* data, size_t len) {
-    return broadcastUDPPacket(gps_udp, AgOpenGPS_UDP_PORT, data, len);
+    bool ok = broadcastUDPPacket(gps_udp, AgOpenGPS_UDP_PORT, data, len);
+    if (ok) {
+        gpsTxPackets++;
+    }
+    return ok;
 }
 
 bool init_autosteer_udp() {
@@ -61,6 +74,7 @@ bool init_autosteer_udp() {
     debugf("Listening for autosteer UDP on port %d", STEER_UDP_PORT);
     initAutosteerCommunication(sendUDPPacketFromAutosteer, getIP());
     autosteer_udp.onPacket([](AsyncUDPPacket packet) {
+        autosteerRxPackets++;
         // Convert IPAddress to ip_address for autosteer
         ip_address sourceIP = ipAddressToIpAddress(packet.remoteIP());
         processReceivedPacket(packet.data(), packet.length(), sourceIP);
@@ -76,6 +90,7 @@ bool init_gps_udp() {
     gps_heading::initGpsCommunication(sendUDPPacketFromGPS, getIP());
 #endif
     gps_udp.onPacket([](AsyncUDPPacket packet) {
+            gpsCorrectionRxPackets++;
             // Convert IPAddress to ip_address for GPS
             ip_address sourceIP = ipAddressToIpAddress(packet.remoteIP());
             gps_main::process_udp_message(packet.data(), packet.length(), sourceIP);
@@ -89,4 +104,14 @@ bool initUDP() {
     success &= init_autosteer_udp();
     success &= init_gps_udp();
     return success;
+}
+
+UdpRuntimeStats getUdpRuntimeStats() {
+    UdpRuntimeStats stats;
+    stats.autosteerRxPackets = autosteerRxPackets;
+    stats.autosteerTxPackets = autosteerTxPackets;
+    stats.gpsCorrectionRxPackets = gpsCorrectionRxPackets;
+    stats.gpsTxPackets = gpsTxPackets;
+    stats.txFailures = txFailures;
+    return stats;
 }

@@ -20,7 +20,11 @@ bool init(){
     ADS1115WAS::init();
     PWMMotor::init();
     gps_main::init();
+#if GPS_HEADING
     gps_heading::init();
+#else
+    debug("GPS heading disabled for single-GPS build");
+#endif
     debug("Hardware initialization done!");
     return true;
 }
