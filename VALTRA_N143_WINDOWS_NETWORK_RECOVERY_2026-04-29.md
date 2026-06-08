@@ -105,6 +105,204 @@ Cellular adapter:
 - DNS observed: `192.89.123.230`, `192.89.123.231`
 - Purpose: internet access, including NTRIP.
 
+### Targeted DW5821e Modem Recovery
+
+On 2026-05-08, Windows 11 dropped the internal DW5821e modem after
+Modern Standby / hibernate activity. A full Windows network reset was not
+needed and should be avoided because it removes the AgOpenGPS Ethernet
+adapter setup above.
+
+Observed failure state:
+
+- `netsh mbn show readyinfo interface="Cellular"` reported `SIM not inserted`.
+- `netsh mbn show connection interface="Cellular"` reported `Register State: Unknown`.
+- `Cellular` had only a link-local `169.254.x.x` IPv4 address and no cellular default route.
+- The modem AT interface on `COM4` answered `AT`, but `AT+CPIN?` returned `+CME ERROR: SIM failure`.
+
+The targeted recovery that restored SIM detection and LTE service was an
+AT function reset of the modem:
+
+```powershell
+$port = [System.IO.Ports.SerialPort]::new('COM4', 115200, 'None', 8, 'One')
+$port.ReadTimeout = 1500
+$port.WriteTimeout = 1500
+$port.Open()
+$port.Write("AT+CFUN=1,1`r")
+Start-Sleep -Milliseconds 2000
+$port.Close()
+
+# Wait about 60 seconds for the modem to re-enumerate, then verify:
+netsh mbn show readyinfo interface="Cellular"
+netsh mbn show signal interface="Cellular"
+netsh mbn show connection interface="Cellular"
+Get-NetIPConfiguration -InterfaceAlias "Cellular"
+```
+
+Expected good signs after recovery:
+
+- Ready state shows the SIM initialized, not `SIM not inserted`.
+- Connection state is `Connected`.
+- Register state is `Home`.
+- Provider data class is `LTE`.
+- APN is `internet`.
+- `Cellular` has a carrier IPv4 address and a default gateway.
+
+If this command is run over Tailscale while cellular is the only internet
+path, expect the SSH session to drop until the modem reconnects. If Wi-Fi is
+available, keep Wi-Fi connected while running the recovery.
+
+If the modem still reports `SIM not inserted` or `+CME ERROR: SIM failure`
+after this reset, do not use Windows network reset as the next step. Reboot
+the tablet. If it still fails after reboot, power-cycle/reseat the SIM/modem
+instead.
+
+Observed on 2026-05-08 after a Windows restart:
+
+- The power policy below survived reboot.
+- `Ethernet 2` kept `192.168.178.1/24` and `192.168.137.1/24`.
+- The DW5821e still reported `SIM not inserted`.
+- `AT+CPIN?` on `COM4` returned `+CME ERROR: SIM not inserted`.
+- Cellular had only `169.254.29.101` and no default gateway.
+
+This points to the modem/SIM side, not the AgOpenGPS Ethernet settings.
+
+Additional remote recovery attempt on 2026-05-08:
+
+```powershell
+pnputil /remove-device "USB\VID_413C&PID_81D7\0123456789ABCDEF" /subtree
+pnputil /scan-devices
+shutdown /r /t 0 /f
+```
+
+Result:
+
+- Windows removed the DW5821e subtree and required reboot.
+- After reboot, the modem rebuilt with a new Mobile Broadband GUID.
+- Application AT port moved from `COM4` to `COM7`.
+- `Ethernet 2` was still intact.
+- `Cellular` still had only a link-local address and no default gateway.
+- `netsh mbn show readyinfo interface="Cellular"` still reported `SIM not inserted`.
+- `AT+CPIN?` on `COM7` returned `+CME ERROR: SIM not inserted`.
+- `netsh mbn set slotmapping` failed with `error 0x32`.
+
+If hands-on SIM/modem power-cycling is not available and the SIM is known to
+be correctly seated, Windows Network Reset is the next software-side fallback.
+It is invasive, so use the manual values below to restore the AIO network
+afterward.
+
+### Manual Windows Network Reset Path
+
+Do not add startup scripts or watchdog automation for this tablet. If Windows
+Network Reset is used, do it manually through RustDesk while the farmer keeps
+the Android hotspot available.
+
+Expected disruption:
+
+- RustDesk, SSH, and Tailscale may disconnect during the reset/reboot.
+- The farmer may need to reconnect Windows Wi-Fi to the Android hotspot.
+- Windows may recreate network adapters and reset adapter names/profiles.
+- Recheck the AgOpenGPS Ethernet adapter before field use.
+
+Manual values to restore after reset:
+
+- AIO adapter name: `Ethernet 2`
+- AIO adapter description: `Realtek Gaming USB 2.5GbE Family Controller`
+- AIO adapter MAC: `00-E0-4C-68-00-02`
+- Required static IPv4: `192.168.178.1/24`
+- Subnet mask if Windows asks for dotted mask: `255.255.255.0`
+- Extra known-good IPv4 also previously present: `192.168.137.1/24`
+- Default gateway on `Ethernet 2`: blank / none
+- DNS servers on `Ethernet 2`: blank / none
+- Interface metric: `35`, if Windows exposes it
+- ESP32-AIO target IP: `192.168.178.126`
+- ESP32-AIO expected MAC: `7c-df-a1-ec-0d-3c`
+
+After reset, confirm:
+
+- `Ethernet 2` has `192.168.178.1/24`.
+- `Ethernet 2` has no default gateway.
+- Internet default route is on `Cellular` when the modem recovers, or on
+  `Wi-Fi` while using the Android hotspot.
+- `ping 192.168.178.126` replies when the AIO box is powered.
+- AgIO still has a firewall allow rule on Public networks.
+
+Observed after a manual Windows Network Reset on 2026-05-08:
+
+- Remote access was restored through the farmer's Android hotspot over Wi-Fi.
+- Windows renamed the AIO adapter from `Ethernet 2` to `Ethernet`.
+- Windows removed the AIO static IP and left the adapter at a link-local
+  address.
+- The AIO adapter was manually renamed back to `Ethernet 2`.
+- `Ethernet 2` was restored to:
+  - DHCP disabled
+  - static IPv4 `192.168.178.1/24`
+  - no default gateway
+  - interface metric `35`
+- `192.168.137.1/24` was not restored to `Ethernet 2` because Windows had
+  placed it on a Wi-Fi Direct virtual adapter after the hotspot/reset path.
+  This is not the critical AIO subnet; `192.168.178.1/24` is the required
+  address for AgOpenGPS and the ESP32-AIO box.
+- The DW5821e still reported `SIM not inserted`.
+
+Additional software recovery performed after the manual Windows Network Reset:
+
+- Downloaded Dell Wireless 5821e / Qualcomm Snapdragon X20 LTE firmware and
+  GNSS driver package `RX8NT`, version `1.0.1.73 A23`, from Dell.
+- Verified SHA-256:
+  `8f4c87688ed0c3bfdb1b9ba14522ea9928ff52a3b259ead577739978e68cadc0`
+- Installed the package successfully; installer log reported `Result:
+  SUCCESS`.
+- Rebooted Windows after installation.
+- Removed stale unknown DW5821e device instances from older Mobile Broadband
+  GUIDs and removed the stale `QUSB_Fast_Enum_SN:3C12733F` entry.
+- After cleanup, only the current DW5821e device tree remained and all current
+  DW5821e devices showed `OK` in Device Manager / PnP.
+- Cellular still reported `SIM not inserted`, with only a link-local cellular
+  IP and no cellular default gateway.
+
+Stopping point on 2026-05-08:
+
+- Continue farming using the Android hotspot for internet.
+- Tailscale/SSH remote access is available over Wi-Fi/hotspot.
+- `Ethernet 2` has the required AgOpenGPS IP `192.168.178.1/24`.
+- Internal DW5821e cellular remains down with `SIM not inserted`.
+- Do not spend more field time on this during active work.
+- Resume later in a better maintenance window.
+
+### Tablet Power Policy
+
+This tablet is dedicated to AgOpenGPS and should not enter Windows sleep or
+hibernate. Modern Standby / hibernate activity has been associated with the
+DW5821e losing SIM detection.
+
+Applied policy on 2026-05-08:
+
+- Sleep after: `0` seconds on AC and DC.
+- Hibernate after: `0` seconds on AC and DC.
+- Hibernation: disabled with `powercfg /hibernate off`.
+- Critical battery level: `20%` on AC and DC.
+- Critical battery action: `Shut down` on AC and DC.
+- Low and critical battery notifications: off.
+
+PowerShell commands:
+
+```powershell
+powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0
+powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATLEVELCRIT 20
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATLEVELCRIT 20
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 3
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 3
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATFLAGSLOW 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATFLAGSLOW 0
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATFLAGSCRIT 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATFLAGSCRIT 0
+powercfg /hibernate off
+powercfg /setactive SCHEME_CURRENT
+```
+
 Tailscale:
 
 - Name: `Tailscale`
